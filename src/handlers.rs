@@ -46,6 +46,7 @@ pub struct HealthBuild {
 
 /// A numeric range on a criterion.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
 pub struct NumericRange {
     /// Lower bound.
     pub min: Option<f64>,
@@ -110,7 +111,14 @@ impl NumericRange {
 }
 
 /// The applicant block of a criterion.
+///
+/// Every member is optional on the wire (`#[serde(default)]`): the OpenAPI
+/// schema declares no required fields and an omitted member means "not
+/// constrained". Without the attribute a partial block - the shape a caller
+/// sends when it bounds only one dimension - failed deserialization with 422
+/// before `validate_criterion` could answer 400 for a malformed range.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
 pub struct CriterionApplicant {
     /// Allowed residency statuses; empty means unconstrained.
     pub residency_status: Vec<String>,
@@ -128,6 +136,7 @@ pub struct CriterionApplicant {
 
 /// The property block of a criterion.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
 pub struct CriterionProperty {
     /// Allowed address fragments; empty means unconstrained.
     pub address: Vec<String>,
@@ -148,6 +157,7 @@ pub struct CriterionProperty {
 
 /// The requested-mortgage block of a criterion.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
 pub struct CriterionRequestedMortgage {
     /// Allowed deal types; empty means unconstrained.
     #[serde(rename = "type")]
@@ -168,6 +178,7 @@ pub struct CriterionRequestedMortgage {
 
 /// The financing block of a criterion.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
 pub struct CriterionFinancing {
     /// Requested mortgage constraints.
     pub requested_mortgage: CriterionRequestedMortgage,
@@ -175,6 +186,7 @@ pub struct CriterionFinancing {
 
 /// The platform block of a criterion.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
 pub struct CriterionPlatform {
     /// Environments the criterion applies to.
     pub environments: Vec<String>,
@@ -1030,6 +1042,31 @@ mod tests {
             financing: None,
             platform: None,
         };
+        assert!(validate_criterion(&body).is_err());
+    }
+
+    /// A partial nested block deserializes, so validation can answer 400.
+    ///
+    /// The OpenAPI schema declares `CriterionApplicant` (and every other
+    /// criterion block) with no required fields: an omitted member means "not
+    /// constrained". The structs carried no `#[serde(default)]`, so a caller
+    /// bounding one dimension - the shape `applicant: { credit_score: {...} }`
+    /// - failed deserialization with 422 before `validate_criterion` could
+    /// answer 400 for the malformed range it was actually testing.
+    #[test]
+    fn a_partial_block_deserializes_so_validation_can_answer_400() {
+        let lender_id = Uuid::new_v4();
+        let raw = serde_json::json!({
+            "lender_id": lender_id,
+            "name": "Partial",
+            "applicant": { "credit_score": { "min": 800, "max": 700 } }
+        });
+        let body: CriterionBody = serde_json::from_value(raw)
+            .expect("a partial applicant block must deserialize");
+        assert_eq!(body.applicant.as_ref().unwrap().credit_score.min, Some(800.0));
+        assert!(body.applicant.as_ref().unwrap().residency_status.is_empty());
+        // The malformed range is then refused by validation (400), not by the
+        // deserializer (422).
         assert!(validate_criterion(&body).is_err());
     }
 }
