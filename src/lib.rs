@@ -7,7 +7,10 @@
 pub mod admin_ui;
 pub mod auth;
 pub mod config;
+pub mod consumers;
+pub mod criteria_store;
 pub mod handlers;
+pub mod notify;
 pub mod openapi;
 pub mod policy;
 pub mod registration;

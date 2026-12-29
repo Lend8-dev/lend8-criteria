@@ -403,7 +403,7 @@ pub async fn admin_criteria(
         .await
         .map_err(|_| db_err())?;
     let rows = sqlx::query(
-        "SELECT id, lender_id, name, active, credit_score_min, ltv_max, amount_max \
+        "SELECT id, lender_id, name, active, applicant, property, financing, platform \
          FROM criteria.criteria WHERE env_id = $1 ORDER BY updated_at DESC LIMIT 200",
     )
     .bind(env_id)
@@ -416,14 +416,24 @@ pub async fn admin_criteria(
         .map(|row| {
             let id: Uuid = row.get("id");
             let lender_id: Uuid = row.get("lender_id");
+            let applicant: serde_json::Value = row.get("applicant");
+            let property: serde_json::Value = row.get("property");
+            let financing: serde_json::Value = row.get("financing");
+            let platform: serde_json::Value = row.get("platform");
+            let envs: Vec<String> = serde_json::from_value(
+                platform.get("environments").cloned().unwrap_or(serde_json::json!([])),
+            )
+            .unwrap_or_default();
             serde_json::json!({
                 "id": id.to_string(),
                 "lender_id": lender_id.to_string(),
                 "name": row.get::<String, _>("name"),
                 "active": row.get::<bool, _>("active"),
-                "credit_score_min": row.get::<Option<f64>, _>("credit_score_min"),
-                "ltv_max": row.get::<Option<f64>, _>("ltv_max"),
-                "amount_max": row.get::<Option<f64>, _>("amount_max"),
+                "credit_score_min": applicant.pointer("/credit_score/min"),
+                "ltv_max": financing.pointer("/requested_mortgage/ltv/max"),
+                "amount_max": financing.pointer("/requested_mortgage/amount/max"),
+                "property_value_min": property.pointer("/value/min"),
+                "environments": envs.join(","),
             })
         })
         .collect();
@@ -461,27 +471,48 @@ pub async fn admin_create_criterion(
                 .collect()
         })
     };
+    let range = |min_key: &str, max_key: &str| -> crate::handlers::NumericRange {
+        crate::handlers::NumericRange {
+            min: float_value(&body[min_key]),
+            max: float_value(&body[max_key]),
+        }
+    };
     let request = crate::handlers::CriterionBody {
         lender_id,
         name: text_value(&body["name"])
             .ok_or_else(|| (StatusCode::BAD_REQUEST, "name is required".to_string()))?,
         active: bool_value(&body["active"]),
-        credit_score_min: float_value(&body["credit_score_min"]),
-        credit_score_max: float_value(&body["credit_score_max"]),
-        income_yearly_min: float_value(&body["income_yearly_min"]),
-        income_yearly_max: float_value(&body["income_yearly_max"]),
-        gds_min: float_value(&body["gds_min"]),
-        gds_max: float_value(&body["gds_max"]),
-        tds_min: float_value(&body["tds_min"]),
-        tds_max: float_value(&body["tds_max"]),
-        property_value_min: float_value(&body["property_value_min"]),
-        property_value_max: float_value(&body["property_value_max"]),
-        amount_min: float_value(&body["amount_min"]),
-        amount_max: float_value(&body["amount_max"]),
-        ltv_min: float_value(&body["ltv_min"]),
-        ltv_max: float_value(&body["ltv_max"]),
-        property_types: list_value("property_types"),
-        purposes: list_value("purposes"),
+        applicant: Some(crate::handlers::CriterionApplicant {
+            residency_status: list_value("residency_status").unwrap_or_default(),
+            income_type: list_value("income_type").unwrap_or_default(),
+            income_yearly: range("income_yearly_min", "income_yearly_max"),
+            credit_score: range("credit_score_min", "credit_score_max"),
+            gds: range("gds_min", "gds_max"),
+            tds: range("tds_min", "tds_max"),
+        }),
+        property: Some(crate::handlers::CriterionProperty {
+            address: list_value("address_fragments").unwrap_or_default(),
+            property_type: list_value("property_types").unwrap_or_default(),
+            value: range("property_value_min", "property_value_max"),
+            property_usage: list_value("property_usage").unwrap_or_default(),
+            features: list_value("features").unwrap_or_default(),
+            living_space: range("living_space_min", "living_space_max"),
+            lot_size: range("lot_size_min", "lot_size_max"),
+        }),
+        financing: Some(crate::handlers::CriterionFinancing {
+            requested_mortgage: crate::handlers::CriterionRequestedMortgage {
+                deal_type: list_value("deal_types").unwrap_or_default(),
+                purpose: list_value("purposes").unwrap_or_default(),
+                mortgage_charge: list_value("mortgage_charge").unwrap_or_default(),
+                mortgage_charge_type: list_value("mortgage_charge_type").unwrap_or_default(),
+                collateral_charge: list_value("collateral_charge").unwrap_or_default(),
+                amount: range("amount_min", "amount_max"),
+                ltv: range("ltv_min", "ltv_max"),
+            },
+        }),
+        platform: Some(crate::handlers::CriterionPlatform {
+            environments: list_value("environments").unwrap_or_default(),
+        }),
     };
     let _ = crate::handlers::save_criterion(State(state), headers, Json(request)).await?;
     Ok(Json(AdminUiResponse::redirect("criteria")))

@@ -6,7 +6,8 @@
 //! Service self-registration data for Lend8:Criteria (`DESIGN.md` §8).
 
 use sentin8::registration::{
-    AdminScope, AdminUi, AdminUiPage, ErrorCode, M2mGrant, PgRole, PolicySetDecl, Registration,
+    AdminScope, AdminUi, AdminUiPage, ErrorCode, EventTriggerDecl, M2mGrant, PgRole,
+    PolicySetDecl, Registration,
     SqlMigration,
 };
 
@@ -26,7 +27,8 @@ const M2M_GRANTS: &[M2mGrant] = &[
             "sentin8:bus:consume",
             "sentin8:stat:measure",
             "lend8:criteria:admin",
-        ],
+        
+            "sentin8:post:write",],
     },
     M2mGrant {
         workload: "criteria",
@@ -131,6 +133,20 @@ const ERROR_CODES: &[ErrorCode] = &[
     },
 ];
 
+static EVENT_TRIGGERS: std::sync::LazyLock<Vec<EventTriggerDecl>> =
+    std::sync::LazyLock::new(|| {
+        vec![EventTriggerDecl {
+            event_type: "lend8:mortgages:mortgage:posted",
+            target: serde_json::json!({
+                "kind": "direct",
+                "service": "lend8:criteria",
+                "consumer_group": "lend8:criteria:events"
+            }),
+            consumer_group: "lend8:criteria:events",
+            retry: serde_json::json!({ "max_retries": 3, "backoff": "exponential" }),
+        }]
+    });
+
 const SQL_1_INIT: &str = include_str!("../sql/init.sql");
 
 /// Static service identity used by registration and drift tests.
@@ -174,7 +190,7 @@ pub fn print(section: Option<String>) -> anyhow::Result<()> {
         pg_roles: PG_ROLES,
         policies: POLICIES,
         relations: &[],
-        event_triggers: &[],
+        event_triggers: EVENT_TRIGGERS.as_slice(),
         schedules: &[],
         audit_findings: None,
         service_actions: None,

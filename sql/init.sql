@@ -14,33 +14,14 @@ CREATE TABLE IF NOT EXISTS criteria.criteria (
     lender_id       UUID NOT NULL,
     name            TEXT NOT NULL,
     active          BOOLEAN NOT NULL DEFAULT true,
-    credit_score_min    DOUBLE PRECISION,
-    credit_score_max    DOUBLE PRECISION,
-    income_yearly_min   DOUBLE PRECISION,
-    income_yearly_max   DOUBLE PRECISION,
-    gds_min             DOUBLE PRECISION,
-    gds_max             DOUBLE PRECISION,
-    tds_min             DOUBLE PRECISION,
-    tds_max             DOUBLE PRECISION,
-    property_value_min  DOUBLE PRECISION,
-    property_value_max  DOUBLE PRECISION,
-    amount_min          DOUBLE PRECISION,
-    amount_max          DOUBLE PRECISION,
-    ltv_min             DOUBLE PRECISION,
-    ltv_max             DOUBLE PRECISION,
-    property_types  TEXT[] NOT NULL DEFAULT '{}',
-    purposes        TEXT[] NOT NULL DEFAULT '{}',
+    applicant       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    property        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    financing       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    platform        JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (env_id, id),
-    UNIQUE (env_id, lender_id, name),
-    CHECK (credit_score_min IS NULL OR credit_score_max IS NULL OR credit_score_min <= credit_score_max),
-    CHECK (income_yearly_min IS NULL OR income_yearly_max IS NULL OR income_yearly_min <= income_yearly_max),
-    CHECK (gds_min IS NULL OR gds_max IS NULL OR gds_min <= gds_max),
-    CHECK (tds_min IS NULL OR tds_max IS NULL OR tds_min <= tds_max),
-    CHECK (property_value_min IS NULL OR property_value_max IS NULL OR property_value_min <= property_value_max),
-    CHECK (amount_min IS NULL OR amount_max IS NULL OR amount_min <= amount_max),
-    CHECK (ltv_min IS NULL OR ltv_max IS NULL OR ltv_min <= ltv_max)
+    UNIQUE (env_id, lender_id, name)
 );
 CREATE INDEX IF NOT EXISTS idx_criteria_active ON criteria.criteria (env_id, active);
 CREATE INDEX IF NOT EXISTS idx_criteria_lender ON criteria.criteria (env_id, lender_id);
@@ -50,7 +31,7 @@ CREATE TABLE IF NOT EXISTS criteria.criteria_matches (
     env_id          UUID NOT NULL,
     mortgage_id     UUID NOT NULL,
     criterion_id    UUID NOT NULL,
-    score           INTEGER NOT NULL CHECK (score > 0),
+    score           DOUBLE PRECISION NOT NULL CHECK (score > 0 AND score <= 1),
     recorded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (env_id, mortgage_id, criterion_id)
 );

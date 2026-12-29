@@ -23,12 +23,31 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
             sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("lend8:criteria")
         }
     };
-    Ok(AppState {
+    // The Bus consumer needs a certificate-presenting Bus client. Retries
+    // while the fleet boots; a missing client leaves the consumer off.
+    let bus_client = match sentin8::bus::client::BusClient::for_workload(
+        &config.sentin8_bus_url,
+        &config.sentin8_auth_issuer,
+        "lend8:criteria",
+    )
+    .await
+    {
+        Ok(client) => Some(client),
+        Err(error) => {
+            tracing::warn!(%error, "criteria: bus client unavailable at boot - bus consumer disabled");
+            None
+        }
+    };
+    let state = AppState {
         config: std::sync::Arc::new(config),
         pool: core.pool.clone(),
         policy: core.admin.policy.clone(),
         workload_registry,
-    })
+    };
+    if let Some(bus_client) = bus_client {
+        crate::consumers::spawn(state.pool.clone(), bus_client);
+    }
+    Ok(state)
 }
 
 /// Add criteria routes onto the shell router.

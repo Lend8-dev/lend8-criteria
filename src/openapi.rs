@@ -26,6 +26,12 @@ use utoipa::OpenApi;
     ),
     components(schemas(
         handlers::HealthBuild,
+        handlers::NumericRange,
+        handlers::CriterionApplicant,
+        handlers::CriterionProperty,
+        handlers::CriterionRequestedMortgage,
+        handlers::CriterionFinancing,
+        handlers::CriterionPlatform,
         handlers::CriterionView,
         handlers::CriterionBody,
         handlers::MatchBody,

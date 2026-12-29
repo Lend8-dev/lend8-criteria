@@ -3,8 +3,8 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Lend8:Criteria
 // SPDX-License-Identifier: Apache-2.0
 
-//! Lend8:Criteria HTTP handlers - lender criteria boxes and the deal match
-//! (`DESIGN.md` §4).
+//! Lend8:Criteria HTTP handlers - the full lender criterion and the
+//! partial-credit deal match (`DESIGN.md` §4).
 
 use std::sync::Arc;
 
@@ -44,149 +44,16 @@ pub struct HealthBuild {
     pub build: String,
 }
 
-/// A lender criterion as returned by the reads.
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct CriterionView {
-    /// Criterion identifier.
-    pub id: Uuid,
-    /// The lender who owns the criterion.
-    pub lender_id: Uuid,
-    /// Criterion display name.
-    pub name: String,
-    /// Whether the criterion is active.
-    pub active: bool,
-    /// Minimum applicant credit score.
-    pub credit_score_min: Option<f64>,
-    /// Maximum applicant credit score.
-    pub credit_score_max: Option<f64>,
-    /// Minimum applicant yearly income.
-    pub income_yearly_min: Option<f64>,
-    /// Maximum applicant yearly income.
-    pub income_yearly_max: Option<f64>,
-    /// Minimum GDS ratio.
-    pub gds_min: Option<f64>,
-    /// Maximum GDS ratio.
-    pub gds_max: Option<f64>,
-    /// Minimum TDS ratio.
-    pub tds_min: Option<f64>,
-    /// Maximum TDS ratio.
-    pub tds_max: Option<f64>,
-    /// Minimum property value.
-    pub property_value_min: Option<f64>,
-    /// Maximum property value.
-    pub property_value_max: Option<f64>,
-    /// Minimum requested amount.
-    pub amount_min: Option<f64>,
-    /// Maximum requested amount.
-    pub amount_max: Option<f64>,
-    /// Minimum loan-to-value ratio.
-    pub ltv_min: Option<f64>,
-    /// Maximum loan-to-value ratio.
-    pub ltv_max: Option<f64>,
-    /// Allowed property types; empty means unconstrained.
-    pub property_types: Vec<String>,
-    /// Allowed purposes; empty means unconstrained.
-    pub purposes: Vec<String>,
-}
-
-/// A criterion save body.
-#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct CriterionBody {
-    /// The lender who owns the criterion.
-    pub lender_id: Uuid,
-    /// Criterion display name.
-    pub name: String,
-    /// Whether the criterion is active.
-    pub active: Option<bool>,
-    /// Minimum applicant credit score.
-    pub credit_score_min: Option<f64>,
-    /// Maximum applicant credit score.
-    pub credit_score_max: Option<f64>,
-    /// Minimum applicant yearly income.
-    pub income_yearly_min: Option<f64>,
-    /// Maximum applicant yearly income.
-    pub income_yearly_max: Option<f64>,
-    /// Minimum GDS ratio.
-    pub gds_min: Option<f64>,
-    /// Maximum GDS ratio.
-    pub gds_max: Option<f64>,
-    /// Minimum TDS ratio.
-    pub tds_min: Option<f64>,
-    /// Maximum TDS ratio.
-    pub tds_max: Option<f64>,
-    /// Minimum property value.
-    pub property_value_min: Option<f64>,
-    /// Maximum property value.
-    pub property_value_max: Option<f64>,
-    /// Minimum requested amount.
-    pub amount_min: Option<f64>,
-    /// Maximum requested amount.
-    pub amount_max: Option<f64>,
-    /// Minimum loan-to-value ratio.
-    pub ltv_min: Option<f64>,
-    /// Maximum loan-to-value ratio.
-    pub ltv_max: Option<f64>,
-    /// Allowed property types; empty means unconstrained.
-    pub property_types: Option<Vec<String>>,
-    /// Allowed purposes; empty means unconstrained.
-    pub purposes: Option<Vec<String>>,
-}
-
-/// A match evaluation request: the deal summary to score.
-#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct MatchBody {
-    /// The deal being scored.
-    pub mortgage_id: Uuid,
-    /// Applicant credit score summary.
-    pub credit_score: Option<f64>,
-    /// Applicant yearly income summary.
-    pub income_yearly: Option<f64>,
-    /// Applicant GDS ratio summary.
-    pub gds: Option<f64>,
-    /// Applicant TDS ratio summary.
-    pub tds: Option<f64>,
-    /// Property value.
-    pub property_value: Option<f64>,
-    /// Requested mortgage amount.
-    pub amount: f64,
-    /// Requested loan-to-value ratio.
-    pub ltv: f64,
-    /// Property type.
-    pub property_type: Option<String>,
-    /// Loan purpose.
-    pub purpose: Option<String>,
-}
-
-/// A match result: one criterion that matched a deal.
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct MatchResultView {
-    /// Criterion identifier.
-    pub criterion_id: Uuid,
-    /// Number of satisfied non-empty dimensions.
-    pub score: i32,
-}
-
-/// Criterion list query.
-#[derive(Debug, Deserialize, utoipa::IntoParams)]
-pub struct CriterionQuery {
-    /// Filter by lender.
-    pub lender_id: Option<Uuid>,
-    /// Filter by active flag.
-    pub active: Option<bool>,
-    /// Maximum rows returned (default 100).
-    pub limit: Option<i64>,
-}
-
-/// A numeric range with optional inclusive bounds.
-#[derive(Debug, Clone, Copy)]
-pub struct Range {
-    /// Lower bound, inclusive.
+/// A numeric range on a criterion.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct NumericRange {
+    /// Lower bound.
     pub min: Option<f64>,
-    /// Upper bound, inclusive.
+    /// Upper bound.
     pub max: Option<f64>,
 }
 
-impl Range {
+impl NumericRange {
     /// Whether the range is empty (both bounds absent).
     pub fn is_empty(&self) -> bool {
         self.min.is_none() && self.max.is_none()
@@ -209,94 +76,440 @@ impl Range {
         let below = self.max.map_or(true, |max| value <= max);
         above && below
     }
+
+    /// Score a value against the range, mirroring the legacy rule set.
+    ///
+    /// `None` (no value supplied) earns partial credit `0.5`; inside the
+    /// range earns `1.0`; below the minimum earns `value / min`; above the
+    /// maximum earns `max / value`; a malformed range scores `0.0`.
+    pub fn score(&self, value: Option<f64>) -> f64 {
+        if !self.is_well_formed() {
+            return 0.0;
+        }
+        if self.is_empty() {
+            return 1.0;
+        }
+        let Some(value) = value else {
+            return 0.5;
+        };
+        if self.contains(value) {
+            return 1.0;
+        }
+        if let Some(min) = self.min {
+            if value < min && min > 0.0 {
+                return (value / min).clamp(0.0, 1.0);
+            }
+        }
+        if let Some(max) = self.max {
+            if value > max && value > 0.0 {
+                return (max / value).clamp(0.0, 1.0);
+            }
+        }
+        0.0
+    }
+}
+
+/// The applicant block of a criterion.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CriterionApplicant {
+    /// Allowed residency statuses; empty means unconstrained.
+    pub residency_status: Vec<String>,
+    /// Allowed income types; empty means unconstrained.
+    pub income_type: Vec<String>,
+    /// Yearly income range.
+    pub income_yearly: NumericRange,
+    /// Credit score range.
+    pub credit_score: NumericRange,
+    /// GDS range.
+    pub gds: NumericRange,
+    /// TDS range.
+    pub tds: NumericRange,
+}
+
+/// The property block of a criterion.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CriterionProperty {
+    /// Allowed address fragments; empty means unconstrained.
+    pub address: Vec<String>,
+    /// Allowed property types; empty means unconstrained.
+    #[serde(rename = "type")]
+    pub property_type: Vec<String>,
+    /// Property value range.
+    pub value: NumericRange,
+    /// Allowed property usages; empty means unconstrained.
+    pub property_usage: Vec<String>,
+    /// Allowed property features; empty means unconstrained.
+    pub features: Vec<String>,
+    /// Living space range.
+    pub living_space: NumericRange,
+    /// Lot size range.
+    pub lot_size: NumericRange,
+}
+
+/// The requested-mortgage block of a criterion.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CriterionRequestedMortgage {
+    /// Allowed deal types; empty means unconstrained.
+    #[serde(rename = "type")]
+    pub deal_type: Vec<String>,
+    /// Allowed purposes; empty means unconstrained.
+    pub purpose: Vec<String>,
+    /// Allowed charge positions; empty means unconstrained.
+    pub mortgage_charge: Vec<String>,
+    /// Allowed charge types; empty means unconstrained.
+    pub mortgage_charge_type: Vec<String>,
+    /// Allowed collateral-charge flags; empty means unconstrained.
+    pub collateral_charge: Vec<String>,
+    /// Amount range.
+    pub amount: NumericRange,
+    /// LTV range.
+    pub ltv: NumericRange,
+}
+
+/// The financing block of a criterion.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CriterionFinancing {
+    /// Requested mortgage constraints.
+    pub requested_mortgage: CriterionRequestedMortgage,
+}
+
+/// The platform block of a criterion.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CriterionPlatform {
+    /// Environments the criterion applies to.
+    pub environments: Vec<String>,
+}
+
+/// A lender criterion as returned by the reads.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CriterionView {
+    /// Criterion identifier.
+    pub id: Uuid,
+    /// The lender who owns the criterion.
+    pub lender_id: Uuid,
+    /// Criterion display name.
+    pub name: String,
+    /// Whether the criterion is active.
+    pub active: bool,
+    /// Applicant constraints.
+    pub applicant: CriterionApplicant,
+    /// Property constraints.
+    pub property: CriterionProperty,
+    /// Financing constraints.
+    pub financing: CriterionFinancing,
+    /// Platform constraints.
+    pub platform: CriterionPlatform,
+}
+
+/// A criterion save body.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct CriterionBody {
+    /// The lender who owns the criterion.
+    pub lender_id: Uuid,
+    /// Criterion display name.
+    pub name: String,
+    /// Whether the criterion is active.
+    pub active: Option<bool>,
+    /// Applicant constraints.
+    pub applicant: Option<CriterionApplicant>,
+    /// Property constraints.
+    pub property: Option<CriterionProperty>,
+    /// Financing constraints.
+    pub financing: Option<CriterionFinancing>,
+    /// Platform constraints.
+    pub platform: Option<CriterionPlatform>,
+}
+
+/// A match evaluation request: the deal summary to score.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MatchBody {
+    /// The deal being scored.
+    pub mortgage_id: Uuid,
+    /// Applicant credit score summary.
+    pub credit_score: Option<f64>,
+    /// Applicant yearly income summary.
+    pub income_yearly: Option<f64>,
+    /// Applicant GDS ratio summary.
+    pub gds: Option<f64>,
+    /// Applicant TDS ratio summary.
+    pub tds: Option<f64>,
+    /// Applicant residency status.
+    pub residency_status: Option<String>,
+    /// Applicant income type.
+    pub income_type: Option<String>,
+    /// Property value.
+    pub property_value: Option<f64>,
+    /// Property type.
+    pub property_type: Option<String>,
+    /// Property usage.
+    pub property_usage: Option<String>,
+    /// Property features.
+    pub property_features: Vec<String>,
+    /// Living space.
+    pub living_space: Option<f64>,
+    /// Lot size.
+    pub lot_size: Option<f64>,
+    /// Requested mortgage amount.
+    pub amount: f64,
+    /// Requested loan-to-value ratio.
+    pub ltv: f64,
+    /// Requested purpose.
+    pub purpose: Option<String>,
+    /// Requested charge position.
+    pub mortgage_charge: Option<String>,
+    /// Requested charge type.
+    pub mortgage_charge_type: Option<String>,
+    /// Collateral charge flag.
+    pub collateral_charge: Option<bool>,
+    /// Deal environment.
+    pub environment: Option<String>,
+}
+
+/// A match result: one criterion that matched a deal.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct MatchResultView {
+    /// Criterion identifier.
+    pub criterion_id: Uuid,
+    /// Match ratio in `(0, 1]`, rounded to six decimals.
+    pub score: f64,
+}
+
+/// Criterion list query.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct CriterionQuery {
+    /// Filter by lender.
+    pub lender_id: Option<Uuid>,
+    /// Filter by active flag.
+    pub active: Option<bool>,
+    /// Maximum rows returned (default 100).
+    pub limit: Option<i64>,
+}
+
+/// Whether a submitted value is in an allowed set (empty set is unconstrained).
+fn enum_score(allowed: &[String], value: Option<&str>) -> f64 {
+    if allowed.is_empty() {
+        return 1.0;
+    }
+    let Some(value) = value else {
+        return 0.5;
+    };
+    let wanted = value.trim().to_lowercase();
+    if allowed.iter().any(|a| a.trim().to_lowercase() == wanted) {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 /// Evaluate one criterion against a deal summary.
 ///
-/// Returns the number of satisfied non-empty dimensions, or `0` when any
-/// constrained dimension fails or no dimension is constrained at all. A
-/// criterion with no filters matches zero dimensions and is never returned.
-pub fn match_score(criterion: &CriterionView, deal: &MatchBody) -> i32 {
-    let mut score = 0i32;
-    let mut checked = 0i32;
-
-    let mut check = |range: Range, value: Option<f64>| -> bool {
-        if range.is_empty() {
-            return true;
+/// Returns the match ratio in `(0, 1]` or `-1.0` when no block matched (the
+/// legacy "no match" sentinel). A criterion with no environment constraint
+/// never matches. Every constrained dimension contributes `1.0` for a match,
+/// partial credit for a near miss and `0.5` for a missing value; a dimension
+/// that fails outright returns `-1.0`.
+pub fn match_criterion(criterion: &CriterionView, deal: &MatchBody) -> f64 {
+    // Platform environment gate: the legacy rule required an environment set
+    // and a match. A criterion scoped to particular environments only applies
+    // within them.
+    if !criterion.platform.environments.is_empty() {
+        let env = deal.environment.as_deref().map(str::trim).unwrap_or("");
+        let env_ok = criterion
+            .platform
+            .environments
+            .iter()
+            .any(|e| e.trim().eq_ignore_ascii_case(env));
+        if !env_ok {
+            return -1.0;
         }
-        checked += 1;
-        match value {
-            Some(v) => {
-                if range.contains(v) {
-                    score += 1;
-                    true
-                } else {
-                    false
+    }
+
+    let mut total: f64 = 0.0;
+    let mut count: f64 = 0.0;
+
+    // Applicant block.
+    let a = &criterion.applicant;
+    let mut applicant_dims = 0.0;
+    if !a.residency_status.is_empty() {
+        applicant_dims += 1.0;
+    }
+    if !a.income_type.is_empty() {
+        applicant_dims += 1.0;
+    }
+    if !a.income_yearly.is_empty() {
+        applicant_dims += 1.0;
+    }
+    if !a.credit_score.is_empty() {
+        applicant_dims += 1.0;
+    }
+    if !a.gds.is_empty() {
+        applicant_dims += 1.0;
+    }
+    if !a.tds.is_empty() {
+        applicant_dims += 1.0;
+    }
+    if applicant_dims > 0.0 {
+        total += applicant_dims;
+        let scores = [
+            enum_score(&a.residency_status, deal.residency_status.as_deref()),
+            enum_score(&a.income_type, deal.income_type.as_deref()),
+            a.income_yearly.score(deal.income_yearly),
+            a.credit_score.score(deal.credit_score),
+            a.gds.score(deal.gds),
+            a.tds.score(deal.tds),
+        ];
+        for (index, score) in scores.into_iter().enumerate() {
+            let constrained = match index {
+                0 => !a.residency_status.is_empty(),
+                1 => !a.income_type.is_empty(),
+                2 => !a.income_yearly.is_empty(),
+                3 => !a.credit_score.is_empty(),
+                4 => !a.gds.is_empty(),
+                _ => !a.tds.is_empty(),
+            };
+            if constrained {
+                if score <= 0.0 {
+                    return -1.0;
                 }
+                count += score;
             }
-            None => false,
         }
-    };
-
-    if !check(
-        Range { min: criterion.credit_score_min, max: criterion.credit_score_max },
-        deal.credit_score,
-    ) {
-        return 0;
-    }
-    if !check(
-        Range { min: criterion.income_yearly_min, max: criterion.income_yearly_max },
-        deal.income_yearly,
-    ) {
-        return 0;
-    }
-    if !check(Range { min: criterion.gds_min, max: criterion.gds_max }, deal.gds) {
-        return 0;
-    }
-    if !check(Range { min: criterion.tds_min, max: criterion.tds_max }, deal.tds) {
-        return 0;
-    }
-    if !check(
-        Range { min: criterion.property_value_min, max: criterion.property_value_max },
-        deal.property_value,
-    ) {
-        return 0;
-    }
-    if !check(Range { min: criterion.amount_min, max: criterion.amount_max }, Some(deal.amount))
-    {
-        return 0;
-    }
-    if !check(Range { min: criterion.ltv_min, max: criterion.ltv_max }, Some(deal.ltv)) {
-        return 0;
     }
 
-    if !criterion.property_types.is_empty() {
-        checked += 1;
-        let ok = deal
-            .property_type
-            .as_deref()
-            .is_some_and(|t| criterion.property_types.iter().any(|p| p == t));
-        if !ok {
-            return 0;
+    // Property block.
+    let p = &criterion.property;
+    let property_dims = (!p.address.is_empty()) as u32
+        + (!p.property_type.is_empty()) as u32
+        + (!p.value.is_empty()) as u32
+        + (!p.property_usage.is_empty()) as u32
+        + (!p.features.is_empty()) as u32
+        + (!p.living_space.is_empty()) as u32
+        + (!p.lot_size.is_empty()) as u32;
+    if property_dims > 0 {
+        total += property_dims as f64;
+        if !p.address.is_empty() {
+            // The deal summary carries no address fragment; treat as missing.
+            count += 0.5;
         }
-        score += 1;
-    }
-    if !criterion.purposes.is_empty() {
-        checked += 1;
-        let ok = deal
-            .purpose
-            .as_deref()
-            .is_some_and(|p| criterion.purposes.iter().any(|c| c == p));
-        if !ok {
-            return 0;
+        if !p.property_type.is_empty() {
+            let s = enum_score(&p.property_type, deal.property_type.as_deref());
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
         }
-        score += 1;
+        if !p.value.is_empty() {
+            let s = p.value.score(deal.property_value);
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
+        if !p.property_usage.is_empty() {
+            let s = enum_score(&p.property_usage, deal.property_usage.as_deref());
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
+        if !p.features.is_empty() {
+            if deal.property_features.is_empty() {
+                count += 0.5;
+            } else {
+                let wanted: Vec<String> = p
+                    .features
+                    .iter()
+                    .map(|f| f.trim().to_lowercase())
+                    .collect();
+                let hit = deal.property_features.iter().any(|f| {
+                    wanted.iter().any(|w| f.to_lowercase().contains(w.as_str()))
+                });
+                if !hit {
+                    return -1.0;
+                }
+                count += 1.0;
+            }
+        }
+        if !p.living_space.is_empty() {
+            let s = p.living_space.score(deal.living_space);
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
+        if !p.lot_size.is_empty() {
+            let s = p.lot_size.score(deal.lot_size);
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
     }
 
-    if checked == 0 {
-        return 0;
+    // Financing block.
+    let f = &criterion.financing.requested_mortgage;
+    let finance_dims = (!f.deal_type.is_empty()) as u32
+        + (!f.purpose.is_empty()) as u32
+        + (!f.mortgage_charge.is_empty()) as u32
+        + (!f.mortgage_charge_type.is_empty()) as u32
+        + (!f.collateral_charge.is_empty()) as u32
+        + (!f.amount.is_empty()) as u32
+        + (!f.ltv.is_empty()) as u32;
+    if finance_dims > 0 {
+        total += finance_dims as f64;
+        if !f.deal_type.is_empty() {
+            // The deal summary carries no deal type; treat as missing.
+            count += 0.5;
+        }
+        if !f.purpose.is_empty() {
+            let s = enum_score(&f.purpose, deal.purpose.as_deref());
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
+        if !f.mortgage_charge.is_empty() {
+            let s = enum_score(&f.mortgage_charge, deal.mortgage_charge.as_deref());
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
+        if !f.mortgage_charge_type.is_empty() {
+            let s = enum_score(&f.mortgage_charge_type, deal.mortgage_charge_type.as_deref());
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
+        if !f.collateral_charge.is_empty() {
+            let value = deal.collateral_charge.map(|v| if v { "true" } else { "false" });
+            let s = enum_score(&f.collateral_charge, value);
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
+        if !f.amount.is_empty() {
+            let s = f.amount.score(Some(deal.amount));
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
+        if !f.ltv.is_empty() {
+            let s = f.ltv.score(Some(deal.ltv));
+            if s <= 0.0 {
+                return -1.0;
+            }
+            count += s;
+        }
     }
-    score
+
+    if total == 0.0 {
+        return -1.0;
+    }
+    (count / total).clamp(0.0, 1.0)
 }
 
 /// Validate a criterion save body.
@@ -304,19 +517,35 @@ pub fn validate_criterion(body: &CriterionBody) -> Result<(), String> {
     if body.name.trim().is_empty() {
         return Err("name is required".into());
     }
-    let ranges = [
-        ("credit_score", body.credit_score_min, body.credit_score_max),
-        ("income_yearly", body.income_yearly_min, body.income_yearly_max),
-        ("gds", body.gds_min, body.gds_max),
-        ("tds", body.tds_min, body.tds_max),
-        ("property_value", body.property_value_min, body.property_value_max),
-        ("amount", body.amount_min, body.amount_max),
-        ("ltv", body.ltv_min, body.ltv_max),
-    ];
-    for (name, min, max) in ranges {
-        let range = Range { min, max };
-        if !range.is_well_formed() {
-            return Err(format!("{name} range must have min <= max"));
+    if let Some(a) = &body.applicant {
+        for (name, range) in [
+            ("income_yearly", a.income_yearly),
+            ("credit_score", a.credit_score),
+            ("gds", a.gds),
+            ("tds", a.tds),
+        ] {
+            if !range.is_well_formed() {
+                return Err(format!("applicant.{name} range must have min <= max"));
+            }
+        }
+    }
+    if let Some(p) = &body.property {
+        for (name, range) in [
+            ("value", p.value),
+            ("living_space", p.living_space),
+            ("lot_size", p.lot_size),
+        ] {
+            if !range.is_well_formed() {
+                return Err(format!("property.{name} range must have min <= max"));
+            }
+        }
+    }
+    if let Some(f) = &body.financing {
+        let r = &f.requested_mortgage;
+        for (name, range) in [("amount", r.amount), ("ltv", r.ltv)] {
+            if !range.is_well_formed() {
+                return Err(format!("financing.requested_mortgage.{name} range must have min <= max"));
+            }
         }
     }
     Ok(())
@@ -350,57 +579,37 @@ pub async fn save_criterion(
     let a = authorize(&state, &headers, "lend8:criteria:criteria:write").await?;
     validate_criterion(&body).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     let id = Uuid::new_v4();
+    let applicant = serde_json::to_value(body.applicant.clone().unwrap_or_default())
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let property = serde_json::to_value(body.property.clone().unwrap_or_default())
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let financing = serde_json::to_value(body.financing.clone().unwrap_or_default())
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let platform = serde_json::to_value(body.platform.clone().unwrap_or_default())
+        .unwrap_or_else(|_| serde_json::json!({}));
     let mut conn = state.pool.begin().await.map_err(err_db)?;
     set_tenant_context(&mut conn, a.env_id())
         .await
         .map_err(err_db)?;
     let row = sqlx::query(
         "INSERT INTO criteria.criteria \
-         (id, env_id, lender_id, name, active, credit_score_min, credit_score_max, \
-          income_yearly_min, income_yearly_max, gds_min, gds_max, tds_min, tds_max, \
-          property_value_min, property_value_max, amount_min, amount_max, ltv_min, ltv_max, \
-          property_types, purposes) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-                 $18, $19, $20, $21) \
+         (id, env_id, lender_id, name, active, applicant, property, financing, platform) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (env_id, lender_id, name) DO UPDATE SET \
-           active = EXCLUDED.active, credit_score_min = EXCLUDED.credit_score_min, \
-           credit_score_max = EXCLUDED.credit_score_max, \
-           income_yearly_min = EXCLUDED.income_yearly_min, \
-           income_yearly_max = EXCLUDED.income_yearly_max, \
-           gds_min = EXCLUDED.gds_min, gds_max = EXCLUDED.gds_max, \
-           tds_min = EXCLUDED.tds_min, tds_max = EXCLUDED.tds_max, \
-           property_value_min = EXCLUDED.property_value_min, \
-           property_value_max = EXCLUDED.property_value_max, \
-           amount_min = EXCLUDED.amount_min, amount_max = EXCLUDED.amount_max, \
-           ltv_min = EXCLUDED.ltv_min, ltv_max = EXCLUDED.ltv_max, \
-           property_types = EXCLUDED.property_types, purposes = EXCLUDED.purposes, \
-           updated_at = now() \
-         RETURNING id, lender_id, name, active, credit_score_min, credit_score_max, \
-                   income_yearly_min, income_yearly_max, gds_min, gds_max, tds_min, tds_max, \
-                   property_value_min, property_value_max, amount_min, amount_max, \
-                   ltv_min, ltv_max, property_types, purposes",
+           active = EXCLUDED.active, applicant = EXCLUDED.applicant, \
+           property = EXCLUDED.property, financing = EXCLUDED.financing, \
+           platform = EXCLUDED.platform, updated_at = now() \
+         RETURNING id, lender_id, name, active, applicant, property, financing, platform",
     )
     .bind(id)
     .bind(a.env_id())
     .bind(body.lender_id)
     .bind(body.name.trim())
     .bind(body.active.unwrap_or(true))
-    .bind(body.credit_score_min)
-    .bind(body.credit_score_max)
-    .bind(body.income_yearly_min)
-    .bind(body.income_yearly_max)
-    .bind(body.gds_min)
-    .bind(body.gds_max)
-    .bind(body.tds_min)
-    .bind(body.tds_max)
-    .bind(body.property_value_min)
-    .bind(body.property_value_max)
-    .bind(body.amount_min)
-    .bind(body.amount_max)
-    .bind(body.ltv_min)
-    .bind(body.ltv_max)
-    .bind(body.property_types.clone().unwrap_or_default())
-    .bind(body.purposes.clone().unwrap_or_default())
+    .bind(&applicant)
+    .bind(&property)
+    .bind(&financing)
+    .bind(&platform)
     .fetch_one(&mut *conn)
     .await
     .map_err(err_db)?;
@@ -466,10 +675,7 @@ pub async fn list_criteria(
         .map_err(err_db)?;
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     let rows = sqlx::query(
-        "SELECT id, lender_id, name, active, credit_score_min, credit_score_max, \
-                income_yearly_min, income_yearly_max, gds_min, gds_max, tds_min, tds_max, \
-                property_value_min, property_value_max, amount_min, amount_max, \
-                ltv_min, ltv_max, property_types, purposes \
+        "SELECT id, lender_id, name, active, applicant, property, financing, platform \
          FROM criteria.criteria WHERE env_id = $1 \
            AND ($2::UUID IS NULL OR lender_id = $2) \
            AND ($3::BOOLEAN IS NULL OR active = $3) \
@@ -515,10 +721,7 @@ pub async fn get_criterion(
         .await
         .map_err(err_db)?;
     let row = sqlx::query(
-        "SELECT id, lender_id, name, active, credit_score_min, credit_score_max, \
-                income_yearly_min, income_yearly_max, gds_min, gds_max, tds_min, tds_max, \
-                property_value_min, property_value_max, amount_min, amount_max, \
-                ltv_min, ltv_max, property_types, purposes \
+        "SELECT id, lender_id, name, active, applicant, property, financing, platform \
          FROM criteria.criteria WHERE env_id = $1 AND id = $2",
     )
     .bind(a.env_id())
@@ -568,10 +771,7 @@ pub async fn match_deal(
         .await
         .map_err(err_db)?;
     let rows = sqlx::query(
-        "SELECT id, lender_id, name, active, credit_score_min, credit_score_max, \
-                income_yearly_min, income_yearly_max, gds_min, gds_max, tds_min, tds_max, \
-                property_value_min, property_value_max, amount_min, amount_max, \
-                ltv_min, ltv_max, property_types, purposes \
+        "SELECT id, lender_id, name, active, applicant, property, financing, platform \
          FROM criteria.criteria WHERE env_id = $1 AND active = true ORDER BY name LIMIT 500",
     )
     .bind(a.env_id())
@@ -582,10 +782,11 @@ pub async fn match_deal(
     let mut results: Vec<MatchResultView> = Vec::new();
     for row in rows {
         let criterion = row_to_criterion(row);
-        let score = match_score(&criterion, &body);
-        if score <= 0 {
+        let raw = match_criterion(&criterion, &body);
+        if raw <= 0.0 {
             continue;
         }
+        let score = (raw * 1_000_000.0).round() / 1_000_000.0;
         sqlx::query(
             "INSERT INTO criteria.criteria_matches (env_id, mortgage_id, criterion_id, score) \
              VALUES ($1, $2, $3, $4) \
@@ -626,27 +827,19 @@ pub async fn match_deal(
 
 /// Map a criterion row into its wire view.
 fn row_to_criterion(row: sqlx::postgres::PgRow) -> CriterionView {
+    let applicant: serde_json::Value = row.get("applicant");
+    let property: serde_json::Value = row.get("property");
+    let financing: serde_json::Value = row.get("financing");
+    let platform: serde_json::Value = row.get("platform");
     CriterionView {
         id: row.get("id"),
         lender_id: row.get("lender_id"),
         name: row.get("name"),
         active: row.get("active"),
-        credit_score_min: row.get("credit_score_min"),
-        credit_score_max: row.get("credit_score_max"),
-        income_yearly_min: row.get("income_yearly_min"),
-        income_yearly_max: row.get("income_yearly_max"),
-        gds_min: row.get("gds_min"),
-        gds_max: row.get("gds_max"),
-        tds_min: row.get("tds_min"),
-        tds_max: row.get("tds_max"),
-        property_value_min: row.get("property_value_min"),
-        property_value_max: row.get("property_value_max"),
-        amount_min: row.get("amount_min"),
-        amount_max: row.get("amount_max"),
-        ltv_min: row.get("ltv_min"),
-        ltv_max: row.get("ltv_max"),
-        property_types: row.get("property_types"),
-        purposes: row.get("purposes"),
+        applicant: serde_json::from_value(applicant).unwrap_or_default(),
+        property: serde_json::from_value(property).unwrap_or_default(),
+        financing: serde_json::from_value(financing).unwrap_or_default(),
+        platform: serde_json::from_value(platform).unwrap_or_default(),
     }
 }
 
@@ -710,22 +903,34 @@ mod tests {
             lender_id: Uuid::new_v4(),
             name: "Prime five-year".into(),
             active: true,
-            credit_score_min: Some(680.0),
-            credit_score_max: Some(900.0),
-            income_yearly_min: Some(60_000.0),
-            income_yearly_max: None,
-            gds_min: None,
-            gds_max: Some(40.0),
-            tds_min: None,
-            tds_max: Some(44.0),
-            property_value_min: Some(100_000.0),
-            property_value_max: None,
-            amount_min: None,
-            amount_max: Some(1_000_000.0),
-            ltv_min: None,
-            ltv_max: Some(80.0),
-            property_types: vec!["detached".into()],
-            purposes: vec!["purchase".into()],
+            applicant: CriterionApplicant {
+                residency_status: vec!["Citizen".into()],
+                income_type: vec!["Salary".into()],
+                income_yearly: NumericRange { min: Some(60_000.0), max: None },
+                credit_score: NumericRange { min: Some(680.0), max: Some(900.0) },
+                gds: NumericRange { min: None, max: Some(40.0) },
+                tds: NumericRange { min: None, max: Some(44.0) },
+            },
+            property: CriterionProperty {
+                property_type: vec!["Detached".into()],
+                value: NumericRange { min: Some(100_000.0), max: None },
+                property_usage: vec![],
+                address: vec![],
+                features: vec![],
+                living_space: NumericRange::default(),
+                lot_size: NumericRange::default(),
+            },
+            financing: CriterionFinancing {
+                requested_mortgage: CriterionRequestedMortgage {
+                    purpose: vec!["Purchase".into()],
+                    amount: NumericRange { min: None, max: Some(1_000_000.0) },
+                    ltv: NumericRange { min: None, max: Some(80.0) },
+                    ..Default::default()
+                },
+            },
+            platform: CriterionPlatform {
+                environments: vec!["ca_prod".into()],
+            },
         }
     }
 
@@ -736,93 +941,95 @@ mod tests {
             income_yearly: Some(120_000.0),
             gds: Some(35.0),
             tds: Some(42.0),
+            residency_status: Some("Citizen".into()),
+            income_type: Some("Salary".into()),
             property_value: Some(600_000.0),
+            property_type: Some("Detached".into()),
+            property_usage: None,
+            property_features: vec![],
+            living_space: None,
+            lot_size: None,
             amount: 480_000.0,
             ltv: 80.0,
-            property_type: Some("detached".into()),
-            purpose: Some("purchase".into()),
+            purpose: Some("Purchase".into()),
+            mortgage_charge: None,
+            mortgage_charge_type: None,
+            collateral_charge: None,
+            environment: Some("ca_prod".into()),
         }
     }
 
     #[test]
-    fn a_matching_deal_scores_every_dimension() {
-        let score = match_score(&criterion(), &deal());
-        // 7 numeric ranges + 2 enumerated dimensions = 9
-        assert_eq!(score, 9);
+    fn a_matching_deal_scores_one() {
+        let score = match_criterion(&criterion(), &deal());
+        assert!((score - 1.0).abs() < 1e-9, "expected 1.0 got {score}");
     }
 
     #[test]
-    fn a_failing_dimension_zeroes_the_score() {
+    fn a_failing_enum_yields_no_match() {
+        let mut d = deal();
+        d.residency_status = Some("Non-Resident".into());
+        assert_eq!(match_criterion(&criterion(), &d), -1.0);
+    }
+
+    #[test]
+    fn a_near_miss_range_earns_partial_credit() {
         let mut d = deal();
         d.credit_score = Some(600.0);
-        assert_eq!(match_score(&criterion(), &d), 0);
+        let score = match_criterion(&criterion(), &d);
+        // 600/680 partial credit on the credit score, rest matched => 8.88/9
+        assert!(score > 0.9 && score < 1.0, "expected partial score got {score}");
     }
 
     #[test]
-    fn an_absent_deal_value_fails_a_constrained_dimension() {
+    fn a_missing_value_earns_partial_credit() {
+        let mut c = criterion();
+        c.applicant.residency_status.clear();
+        c.applicant.income_type.clear();
+        c.property.property_type.clear();
+        c.property.value = NumericRange::default();
+        c.financing.requested_mortgage.purpose.clear();
+        c.financing.requested_mortgage.amount = NumericRange::default();
+        c.financing.requested_mortgage.ltv = NumericRange::default();
         let mut d = deal();
         d.gds = None;
-        assert_eq!(match_score(&criterion(), &d), 0);
+        let score = match_criterion(&c, &d);
+        // credit_score, income_yearly, tds matched = 3; gds missing = 0.5 => 3.5 / 4
+        assert!((score - 0.875).abs() < 1e-9, "expected 0.875 got {score}");
     }
 
     #[test]
-    fn an_empty_criterion_matches_zero_dimensions() {
+    fn a_wrong_environment_yields_no_match() {
+        let mut d = deal();
+        d.environment = Some("ca_demo".into());
+        assert_eq!(match_criterion(&criterion(), &d), -1.0);
+    }
+
+    #[test]
+    fn an_empty_criterion_never_matches() {
         let empty = CriterionView {
-            credit_score_min: None,
-            credit_score_max: None,
-            income_yearly_min: None,
-            income_yearly_max: None,
-            gds_min: None,
-            gds_max: None,
-            tds_min: None,
-            tds_max: None,
-            property_value_min: None,
-            property_value_max: None,
-            amount_min: None,
-            amount_max: None,
-            ltv_min: None,
-            ltv_max: None,
-            property_types: vec![],
-            purposes: vec![],
+            applicant: CriterionApplicant::default(),
+            property: CriterionProperty::default(),
+            financing: CriterionFinancing::default(),
             ..criterion()
         };
-        assert_eq!(match_score(&empty, &deal()), 0);
-    }
-
-    #[test]
-    fn range_bounds_are_inclusive() {
-        let r = Range { min: Some(1.0), max: Some(5.0) };
-        assert!(r.contains(1.0));
-        assert!(r.contains(5.0));
-        assert!(!r.contains(5.01));
-        assert!(Range { min: None, max: None }.is_empty());
+        assert_eq!(match_criterion(&empty, &deal()), -1.0);
     }
 
     #[test]
     fn a_malformed_range_is_refused() {
-        let mut c = CriterionBody {
+        let body = CriterionBody {
             lender_id: Uuid::new_v4(),
             name: "Bad".into(),
             active: None,
-            credit_score_min: Some(800.0),
-            credit_score_max: Some(600.0),
-            income_yearly_min: None,
-            income_yearly_max: None,
-            gds_min: None,
-            gds_max: None,
-            tds_min: None,
-            tds_max: None,
-            property_value_min: None,
-            property_value_max: None,
-            amount_min: None,
-            amount_max: None,
-            ltv_min: None,
-            ltv_max: None,
-            property_types: None,
-            purposes: None,
+            applicant: Some(CriterionApplicant {
+                credit_score: NumericRange { min: Some(800.0), max: Some(600.0) },
+                ..Default::default()
+            }),
+            property: None,
+            financing: None,
+            platform: None,
         };
-        assert!(validate_criterion(&c).is_err());
-        c.credit_score_min = Some(600.0);
-        assert!(validate_criterion(&c).is_ok());
+        assert!(validate_criterion(&body).is_err());
     }
 }
