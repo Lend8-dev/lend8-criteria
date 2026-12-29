@@ -256,6 +256,12 @@ pub struct MatchBody {
     /// Property usage.
     pub property_usage: Option<String>,
     /// Property features.
+    ///
+    /// Optional on the wire: the OpenAPI schema lists only `mortgage_id`,
+    /// `amount` and `ltv` as required (serde treats the `Option` fields as
+    /// optional by default, a bare `Vec` is not), so a caller that sends the
+    /// required trio without a feature list must still reach the match.
+    #[serde(default)]
     pub property_features: Vec<String>,
     /// Living space.
     pub living_space: Option<f64>,
@@ -1068,5 +1074,25 @@ mod tests {
         // The malformed range is then refused by validation (400), not by the
         // deserializer (422).
         assert!(validate_criterion(&body).is_err());
+    }
+
+    /// A match body carrying only the contract's required trio deserializes.
+    ///
+    /// The published OpenAPI schema lists `mortgage_id`, `amount` and `ltv` as
+    /// required (`MatchBody`'s `Option` fields are optional by serde default);
+    /// a bare `Vec<String>` is NOT, so `property_features` being absent failed
+    /// deserialization with 422 instead of reaching the matcher.
+    #[test]
+    fn match_body_accepts_the_required_trio_only() {
+        let mortgage_id = Uuid::new_v4();
+        let raw = serde_json::json!({
+            "mortgage_id": mortgage_id,
+            "amount": 400_000.0,
+            "ltv": 75.0,
+        });
+        let body: MatchBody = serde_json::from_value(raw)
+            .expect("the required trio must deserialize");
+        assert!(body.property_features.is_empty());
+        assert_eq!(body.mortgage_id, mortgage_id);
     }
 }
