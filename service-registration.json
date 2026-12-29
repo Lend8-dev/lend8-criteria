@@ -1,0 +1,13 @@
+{
+  "vertical": "lend8",
+  "services": [
+    {
+      "service_type": "lend8:criteria",
+      "telemetry_property": {
+        "slug": "criteria",
+        "name": "Lend8:Criteria Telemetry"
+      },
+      "exposure": "internal"
+    }
+  ]
+}
