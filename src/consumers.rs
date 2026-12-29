@@ -111,13 +111,18 @@ pub fn match_body_from_event(payload: &serde_json::Value) -> Option<crate::handl
     let property = payload.get("property");
     let financing = payload.get("financing");
     let requested = financing.and_then(|f| f.get("requested_mortgage")).or(financing);
-    let amount = requested
-        .and_then(|r| r.get("amount"))
-        .and_then(|v| v.as_f64())
+    // The requested-mortgage block is authoritative, but the posted payload
+    // also carries the deal's amount and LTV at the top level. Falling back
+    // to those keeps a posted deal matchable when the deal was created with
+    // the flat fields and no financing block.
+    let number = |v: Option<&serde_json::Value>, key: &str| -> Option<f64> {
+        v.and_then(|x| x.get(key)).and_then(|x| x.as_f64())
+    };
+    let amount = number(requested, "amount")
+        .or_else(|| number(Some(payload), "amount"))
         .unwrap_or(0.0);
-    let ltv = requested
-        .and_then(|r| r.get("ltv"))
-        .and_then(|v| v.as_f64())
+    let ltv = number(requested, "ltv")
+        .or_else(|| number(Some(payload), "ltv"))
         .unwrap_or(0.0);
     let mortgage_id = payload
         .get("mortgage_id")
@@ -194,5 +199,19 @@ mod tests {
     fn a_payload_without_an_amount_is_ignored() {
         let payload = serde_json::json!({ "mortgage_id": "00000000-0000-0000-0000-000000000010" });
         assert!(match_body_from_event(&payload).is_none());
+    }
+
+    #[test]
+    fn a_flat_payload_without_a_financing_block_still_matches() {
+        let payload = serde_json::json!({
+            "mortgage_id": "00000000-0000-0000-0000-000000000010",
+            "amount": 480000.0,
+            "ltv": 75.0,
+            "property": { "value": 640000.0, "type": "Detached" }
+        });
+        let body = match_body_from_event(&payload).expect("body");
+        assert_eq!(body.amount, 480_000.0);
+        assert_eq!(body.ltv, 75.0);
+        assert_eq!(body.property_type.as_deref(), Some("Detached"));
     }
 }
